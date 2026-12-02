@@ -56,7 +56,7 @@ spring:
       primary: master
       datasource:
         master:
-          url: jdbc:mysql://127.0.0.1:3306/ruoyi-vue-pro?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&nullCatalogMeansCurrent=true&rewriteBatchedStatements=true # MySQL Connector/J 8.X 连接的示例
+          url: jdbc:mysql://127.0.0.1:33306/ruoyi-vue-pro?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&nullCatalogMeansCurrent=true&rewriteBatchedStatements=true # MySQL Connector/J 8.X 连接的示例（33306 为 deploy 宿主机映射端口，见 deploy/.env MYSQL_HOST_PORT）
           #          url: jdbc:mysql://127.0.0.1:3306/ruoyi-vue-pro?useSSL=true&allowPublicKeyRetrieval=true&useUnicode=true&characterEncoding=UTF-8&serverTimezone=Asia/Shanghai&rewriteBatchedStatements=true # MySQL Connector/J 5.X 连接的示例
           #          url: jdbc:postgresql://127.0.0.1:5432/ruoyi-vue-pro # PostgreSQL 连接的示例
           #          url: jdbc:oracle:thin:@127.0.0.1:1521:xe # Oracle 连接的示例
@@ -78,7 +78,7 @@ spring:
           #          password: 123456 # 瀚高 HighGo 连接的示例
         slave: # 模拟从库，可根据自己需要修改
           lazy: true # 开启懒加载，保证启动速度
-          url: jdbc:mysql://127.0.0.1:3306/ruoyi-vue-pro?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&rewriteBatchedStatements=true&nullCatalogMeansCurrent=true
+          url: jdbc:mysql://127.0.0.1:33306/ruoyi-vue-pro?useSSL=false&serverTimezone=Asia/Shanghai&allowPublicKeyRetrieval=true&rewriteBatchedStatements=true&nullCatalogMeansCurrent=true
           username: root
           # 与 master 一致，测试环境连 ckb-mysql（.env MYSQL_ROOT_PASSWORD）
           password: 20261qaz@WSX
@@ -94,7 +94,7 @@ spring:
   # Redis 配置。Redisson 默认的配置足够使用，一般不需要进行调优
   data:
     redis:
-      host: 127.0.0.1
+      host: 172.16.224.219
       database: 2
       # 测试环境连 ckb-redis（.env REDIS_PASSWORD）
       password: 20261qaz@WSX
@@ -333,3 +333,11 @@ yudao:
       base-url: http://localhost:8100
       # 注册到 QwenPaw 的 client_key
       client-key: knowledge-base-retrieval
+    # 智能审查侧车（smart-review-poc，本机 uvicorn 启动，仅内网访问）
+    review:
+      sidecar:
+        base-url: http://127.0.0.1:8200
+        enabled: true
+        connect-timeout-ms: 5000
+        read-timeout-ms: 60000
+        upload-read-timeout-ms: 300000

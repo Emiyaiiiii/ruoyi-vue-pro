@@ -9,23 +9,29 @@ import cn.iocoder.yudao.module.kb.controller.admin.frontend.vo.FrontendKnowledge
 import cn.iocoder.yudao.module.kb.controller.admin.frontend.vo.FrontendKnowledgeBaseVO;
 import cn.iocoder.yudao.module.kb.controller.admin.frontend.vo.FrontendPermissionsVO;
 import cn.iocoder.yudao.module.kb.controller.admin.frontend.vo.FrontendResult;
+import cn.iocoder.yudao.module.kb.controller.admin.frontend.vo.KbOperationLogVO;
 import cn.iocoder.yudao.module.kb.controller.admin.library.vo.LibraryPageReqVO;
 import cn.iocoder.yudao.module.kb.controller.admin.library.vo.LibrarySaveReqVO;
 import cn.iocoder.yudao.module.kb.dal.dataobject.category.CategoryDO;
 import cn.iocoder.yudao.module.kb.dal.dataobject.chunkmethod.ChunkMethodDO;
 import cn.iocoder.yudao.module.kb.dal.dataobject.levelconfig.LevelConfigDO;
 import cn.iocoder.yudao.module.kb.dal.dataobject.library.LibraryDO;
+import cn.iocoder.yudao.module.kb.dal.dataobject.operationlog.KbOperationLogDO;
 import cn.iocoder.yudao.module.kb.dal.mysql.category.CategoryMapper;
 import cn.iocoder.yudao.module.kb.dal.mysql.chunkmethod.ChunkMethodMapper;
 import cn.iocoder.yudao.module.kb.dal.mysql.document.DocumentMapper;
 import cn.iocoder.yudao.module.kb.dal.mysql.folder.FolderMapper;
 import cn.iocoder.yudao.module.kb.dal.mysql.follow.FollowMapper;
 import cn.iocoder.yudao.module.kb.dal.mysql.levelconfig.LevelConfigMapper;
+import cn.iocoder.yudao.module.kb.dal.dataobject.document.DocumentDO;
+import cn.iocoder.yudao.module.kb.dal.dataobject.sharedept.ShareDeptDO;
 import cn.iocoder.yudao.module.kb.dal.mysql.library.LibraryMapper;
+import cn.iocoder.yudao.module.kb.dal.mysql.sharedept.ShareDeptMapper;
 import cn.iocoder.yudao.module.kb.service.follow.FollowService;
 import cn.iocoder.yudao.module.kb.service.library.KbDeleteService;
 import cn.iocoder.yudao.module.kb.service.library.LibraryService;
 import cn.iocoder.yudao.module.kb.service.libraryext.LibraryExtService;
+import cn.iocoder.yudao.module.kb.service.operationlog.KbOperationLogService;
 import cn.iocoder.yudao.module.system.api.dept.DeptApi;
 import cn.iocoder.yudao.module.system.api.dept.dto.DeptRespDTO;
 import cn.iocoder.yudao.module.system.api.user.AdminUserApi;
@@ -36,6 +42,7 @@ import org.springframework.web.bind.annotation.*;
 
 import jakarta.annotation.Resource;
 import java.time.format.DateTimeFormatter;
+import java.time.YearMonth;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
@@ -66,6 +73,8 @@ public class FrontendKnowledgeController {
     private static final String EXT_CATEGORY_TYPE = "__category_type";
     /** ext_values 保留 key：所属部门 */
     private static final String EXT_ORGANIZATION = "__organization";
+    /** ext_values 保留 key：手动输入的项目法人公司名称（未命中部门时使用） */
+    private static final String EXT_ORGANIZATION_NAME = "__organization_name";
 
     @Resource
     private LibraryMapper libraryMapper;
@@ -106,6 +115,25 @@ public class FrontendKnowledgeController {
     @Resource
     private DeptApi deptApi;
 
+    @Resource
+    private ShareDeptMapper shareDeptMapper;
+
+    @Resource
+    private KbOperationLogService operationLogService;
+
+    /** 操作类型中文名 */
+    private static final Map<String, String> OPERATION_LABELS = Map.of(
+            "create", "创建知识库",
+            "update", "更新知识库",
+            "delete", "删除知识库",
+            "upload", "文档入库",
+            "create_folder", "新建文件夹",
+            "delete_file", "删除文件",
+            "rename_file", "重命名",
+            "move_file", "移动文件",
+            "share", "共享授权",
+            "public", "公开状态调整");
+
     /**
      * 知识库广场 / 全部可访问列表（对应 /knowledge/bases/）
      */
@@ -119,10 +147,11 @@ public class FrontendKnowledgeController {
             @RequestParam(value = "sortField", required = false) String sortField,
             @RequestParam(value = "sortOrder", required = false) String sortOrder,
             @RequestParam(value = "ordering", required = false) String ordering,
-            @RequestParam(value = "is_public", required = false) Boolean isPublic) {
+            @RequestParam(value = "is_public", required = false) Boolean isPublic,
+            @RequestParam(value = "manage", required = false) Boolean manage) {
         PageParam pageParam = buildPageParam(page, pageSize);
         Long userId = SecurityFrameworkUtils.getLoginUserId();
-        return toListResult(queryByCategory(category, pageParam, search, userId, sortField, sortOrder, ordering, isPublic));
+        return toListResult(queryByCategory(category, pageParam, search, userId, sortField, sortOrder, ordering, isPublic, manage));
     }
 
     /**
@@ -141,7 +170,7 @@ public class FrontendKnowledgeController {
             @RequestParam(value = "ordering", required = false) String ordering) {
         PageParam pageParam = buildPageParam(page, pageSize);
         Long userId = SecurityFrameworkUtils.getLoginUserId();
-        return toListResult(queryByCategory(category, pageParam, search, userId, sortField, sortOrder, ordering, null));
+        return toListResult(queryByCategory(category, pageParam, search, userId, sortField, sortOrder, ordering, null, null));
     }
 
     /**
@@ -164,6 +193,7 @@ public class FrontendKnowledgeController {
     @Operation(summary = "前端新建知识库")
     public FrontendResult<Map<String, Object>> create(@RequestBody FrontendKnowledgeBaseSaveReqVO req) {
         Long id = libraryService.createLibrary(buildSaveVO(req, null));
+        operationLogService.record(id, req.getName(), "create", req.getName(), true, "创建知识库");
         Map<String, Object> data = new HashMap<>();
         data.put("id", id);
         data.put("owner", SecurityFrameworkUtils.getLoginUserId());
@@ -176,7 +206,17 @@ public class FrontendKnowledgeController {
     @PutMapping({"/knowledge/bases/{id}", "/knowledge/bases/{id}/"})
     @Operation(summary = "前端更新知识库")
     public FrontendResult<Boolean> update(@PathVariable("id") Long id, @RequestBody FrontendKnowledgeBaseSaveReqVO req) {
+        LibraryDO existing = libraryService.getLibrary(id);
         libraryService.updateLibrary(buildSaveVO(req, id));
+        String kbName = req.getName() != null ? req.getName() : (existing != null ? existing.getName() : null);
+        boolean publicChanged = req.getIsPublic() != null && existing != null
+                && !Objects.equals(req.getIsPublic() ? 1 : 0, existing.getIsPublic());
+        if (publicChanged) {
+            operationLogService.record(id, kbName, "public", req.getIsPublic() ? "公开" : "私密", true,
+                    req.getIsPublic() ? "公开到知识库广场" : "从知识库广场取消公开");
+        } else {
+            operationLogService.record(id, kbName, "update", kbName, true, "更新知识库信息");
+        }
         return FrontendResult.ok(true);
     }
 
@@ -207,7 +247,10 @@ public class FrontendKnowledgeController {
     @DeleteMapping({"/knowledge/bases/{id}/destroy-with-data", "/knowledge/bases/{id}/destroy-with-data/"})
     @Operation(summary = "前端删除知识库")
     public FrontendResult<Boolean> delete(@PathVariable("id") Long id) {
+        LibraryDO lib = libraryService.getLibrary(id);
+        String kbName = lib != null ? lib.getName() : null;
         libraryService.deleteLibrary(id);
+        operationLogService.record(id, kbName, "delete", kbName, true, "删除知识库及其数据");
         return FrontendResult.ok(true);
     }
 
@@ -218,7 +261,11 @@ public class FrontendKnowledgeController {
             "/knowledge/bases/{id}/destroy-with-data-async/"})
     @Operation(summary = "前端删除知识库（异步带进度）")
     public FrontendResult<Map<String, Object>> deleteAsync(@PathVariable("id") Long id) {
-        return FrontendResult.ok(kbDeleteService.deleteLibraryAsync(id));
+        LibraryDO lib = libraryService.getLibrary(id);
+        String kbName = lib != null ? lib.getName() : null;
+        Map<String, Object> task = kbDeleteService.deleteLibraryAsync(id);
+        operationLogService.record(id, kbName, "delete", kbName, true, "发起异步删除知识库");
+        return FrontendResult.ok(task);
     }
 
     /**
@@ -236,7 +283,11 @@ public class FrontendKnowledgeController {
     @PatchMapping({"/knowledge/bases/{id}/toggle-public", "/knowledge/bases/{id}/toggle-public/"})
     @Operation(summary = "前端切换知识库公开状态")
     public FrontendResult<Boolean> togglePublic(@PathVariable("id") Long id) {
+        LibraryDO lib = libraryService.getLibrary(id);
+        boolean toPublic = lib == null || !Integer.valueOf(1).equals(lib.getIsPublic());
         libraryService.togglePublic(id);
+        operationLogService.record(id, lib != null ? lib.getName() : null, "public",
+                toPublic ? "公开" : "私密", true, toPublic ? "公开到知识库广场" : "从知识库广场取消公开");
         return FrontendResult.ok(true);
     }
 
@@ -289,7 +340,20 @@ public class FrontendKnowledgeController {
      * </ul>
      */
     private PageResult<LibraryDO> queryByCategory(String category, PageParam pageParam, String search, Long userId,
-                                                  String sortField, String sortOrder, String ordering, Boolean isPublic) {
+                                                  String sortField, String sortOrder, String ordering, Boolean isPublic,
+                                                  Boolean manage) {
+        // 知识库管理页：仅展示「本人名下」的知识库（owner_id = 当前用户）。
+        // 他人的库不在本页出现（只能通过分类页/广场查看），从数据源上保证不可编辑。
+        if (Boolean.TRUE.equals(manage)) {
+            LibraryPageReqVO reqVO = new LibraryPageReqVO();
+            reqVO.setPageNo(pageParam.getPageNo());
+            reqVO.setPageSize(pageParam.getPageSize());
+            reqVO.setStatus(0);
+            reqVO.setName(search);
+            reqVO.setOwnerId(userId);
+            applySort(reqVO, sortField, sortOrder, ordering);
+            return libraryMapper.selectPage(reqVO);
+        }
         if (category == null || category.isEmpty()) {
             return queryPublic(pageParam, search, sortField, sortOrder, ordering, isPublic);
         }
@@ -482,8 +546,15 @@ public class FrontendKnowledgeController {
         }
 
         // 业务字段（标签/分类类型/所属部门）落到 ext_values 保留 key，
-        // 详情/列表回显时再解析回顶层字段，避免与自定义字段冲突
+        // 详情/列表回显时再解析回顶层字段，避免与自定义字段冲突。
+        // 更新时先合并原有 ext 值，避免只改基础信息就把标签/项目成员等字段清空。
         Map<String, String> ext = new HashMap<>();
+        if (id != null) {
+            Map<String, String> existingExt = libraryExtService.getExtValues(id);
+            if (existingExt != null) {
+                ext.putAll(existingExt);
+            }
+        }
         if (save.getExtValues() != null) {
             ext.putAll(save.getExtValues());
         }
@@ -493,8 +564,18 @@ public class FrontendKnowledgeController {
         if (req.getCategoryType() != null) {
             ext.put(EXT_CATEGORY_TYPE, String.valueOf(req.getCategoryType()));
         }
-        if (req.getOrganization() != null) {
-            ext.put(EXT_ORGANIZATION, String.valueOf(req.getOrganization()));
+        if (req.getOrganization() != null && !req.getOrganization().trim().isEmpty()) {
+            String orgVal = req.getOrganization().trim();
+            Long deptId = parseLongSafe(orgVal);
+            if (deptId != null) {
+                // 命中已有部门：按部门 ID 存储，清掉旧的公司名
+                ext.remove(EXT_ORGANIZATION_NAME);
+                ext.put(EXT_ORGANIZATION, String.valueOf(deptId));
+            } else {
+                // 手动输入的公司名：按名称存储，清掉旧的部门 ID
+                ext.remove(EXT_ORGANIZATION);
+                ext.put(EXT_ORGANIZATION_NAME, orgVal);
+            }
         }
         if (!ext.isEmpty()) {
             save.setExtValues(ext);
@@ -613,6 +694,170 @@ public class FrontendKnowledgeController {
     }
 
     /**
+     * 知识库共享部门：查询（含部门名称）
+     */
+    @GetMapping({"/knowledge/bases/{kbId}/share-depts", "/knowledge/bases/{kbId}/share-depts/"})
+    @Operation(summary = "知识库共享部门列表")
+    public FrontendResult<List<Map<String, Object>>> getShareDepts(@PathVariable("kbId") Long kbId) {
+        List<ShareDeptDO> list = shareDeptMapper.selectList(new LambdaQueryWrapperX<ShareDeptDO>()
+                .eq(ShareDeptDO::getKbId, kbId));
+        List<Long> deptIds = list.stream().map(ShareDeptDO::getDeptId).filter(d -> d != null).collect(Collectors.toList());
+        Map<Long, DeptRespDTO> deptMap = deptIds.isEmpty() ? Collections.emptyMap() : deptApi.getDeptMap(deptIds);
+        List<Map<String, Object>> result = new ArrayList<>();
+        for (ShareDeptDO item : list) {
+            Map<String, Object> row = new HashMap<>();
+            row.put("id", item.getId());
+            row.put("dept_id", item.getDeptId());
+            DeptRespDTO dept = deptMap.get(item.getDeptId());
+            row.put("dept_name", dept != null ? dept.getName() : String.valueOf(item.getDeptId()));
+            result.add(row);
+        }
+        return FrontendResult.ok(result);
+    }
+
+    /**
+     * 知识库共享部门：全量保存（传空数组即清空）
+     */
+    @PostMapping({"/knowledge/bases/{kbId}/share-depts", "/knowledge/bases/{kbId}/share-depts/"})
+    @Operation(summary = "保存知识库共享部门")
+    public FrontendResult<Boolean> saveShareDepts(@PathVariable("kbId") Long kbId,
+                                                  @RequestBody Map<String, List<Long>> body) {
+        shareDeptMapper.delete(new LambdaQueryWrapperX<ShareDeptDO>().eq(ShareDeptDO::getKbId, kbId));
+        List<Long> deptIds = body == null ? null : body.get("dept_ids");
+        List<Long> distinctIds = deptIds == null ? Collections.emptyList()
+                : deptIds.stream().filter(d -> d != null).distinct().collect(Collectors.toList());
+        for (Long deptId : distinctIds) {
+            ShareDeptDO record = new ShareDeptDO();
+            record.setKbId(kbId);
+            record.setDeptId(deptId);
+            shareDeptMapper.insert(record);
+        }
+        operationLogService.record(kbId, "share", resolveDeptNames(distinctIds), true,
+                distinctIds.isEmpty() ? "清空共享部门" : "调整共享部门（" + distinctIds.size() + "个）");
+        return FrontendResult.ok(true);
+    }
+
+    private String resolveDeptNames(List<Long> deptIds) {
+        if (deptIds == null || deptIds.isEmpty()) {
+            return "清空共享部门";
+        }
+        Map<Long, DeptRespDTO> deptMap = deptApi.getDeptMap(deptIds);
+        return deptIds.stream()
+                .map(id -> {
+                    DeptRespDTO dept = deptMap.get(id);
+                    return dept != null ? dept.getName() : String.valueOf(id);
+                })
+                .collect(Collectors.joining("、"));
+    }
+
+    /**
+     * 知识库操作日志（按知识库，供权限详情页使用）
+     */
+    @GetMapping({"/knowledge/bases/{kbId}/operation-logs", "/knowledge/bases/{kbId}/operation-logs/"})
+    @Operation(summary = "知识库操作日志列表（按库）")
+    public FrontendResult<List<KbOperationLogVO>> operationLogsByKb(
+            @PathVariable("kbId") Long kbId,
+            @RequestParam(value = "page", defaultValue = "1") Integer page,
+            @RequestParam(value = "page_size", defaultValue = "20") Integer pageSize,
+            @RequestParam(value = "operation", required = false) String operation) {
+        PageResult<KbOperationLogDO> result = operationLogService.getPage(kbId, operation, null, page, pageSize);
+        return FrontendResult.okList(convertOperationLogs(result.getList()), result.getTotal());
+    }
+
+    /**
+     * 操作日志（全量，供知识库管理列表页使用）
+     */
+    @GetMapping({"/knowledge/operation-logs", "/knowledge/operation-logs/"})
+    @Operation(summary = "操作日志列表（管理端）")
+    public FrontendResult<List<KbOperationLogVO>> operationLogs(
+            @RequestParam(value = "kb_id", required = false) Long kbId,
+            @RequestParam(value = "operation", required = false) String operation,
+            @RequestParam(value = "search", required = false) String search,
+            @RequestParam(value = "page", defaultValue = "1") Integer page,
+            @RequestParam(value = "page_size", defaultValue = "20") Integer pageSize) {
+        PageResult<KbOperationLogDO> result = operationLogService.getPage(kbId, operation, search, page, pageSize);
+        return FrontendResult.okList(convertOperationLogs(result.getList()), result.getTotal());
+    }
+
+    private List<KbOperationLogVO> convertOperationLogs(List<KbOperationLogDO> list) {
+        if (list == null || list.isEmpty()) {
+            return Collections.emptyList();
+        }
+        return list.stream().map(item -> {
+            KbOperationLogVO vo = new KbOperationLogVO();
+            vo.setId(item.getId());
+            vo.setKbId(item.getKbId());
+            vo.setKbName(item.getKbName());
+            vo.setOperation(item.getOperation());
+            vo.setOperationLabel(OPERATION_LABELS.getOrDefault(item.getOperation(), item.getOperation()));
+            vo.setTarget(item.getTarget());
+            vo.setUserId(item.getUserId());
+            vo.setUserName(item.getUserName());
+            vo.setIp(item.getIp());
+            vo.setResult(item.getResult());
+            vo.setResultLabel(Integer.valueOf(1).equals(item.getResult()) ? "失败" : "成功");
+            vo.setDetail(item.getDetail());
+            vo.setCreateTime(item.getCreateTime() != null ? DATETIME.format(item.getCreateTime()) : "");
+            return vo;
+        }).collect(Collectors.toList());
+    }
+
+    /**
+     * 月度入库趋势：按月统计「入库文档数」与「知识抽取完成（向量索引成功 vector_status=2）文档数」。
+     *
+     * @param categoryId 知识库分类主键（不传则统计全部）
+     * @param months     统计月数，默认 6
+     */
+    @GetMapping({"/knowledge/statistics/monthly-trend", "/knowledge/statistics/monthly-trend/"})
+    public FrontendResult<Map<String, Object>> monthlyTrend(
+            @RequestParam(value = "category", required = false) Long categoryId,
+            @RequestParam(value = "months", required = false, defaultValue = "6") Integer months) {
+        int n = Math.min(Math.max(months == null ? 6 : months, 1), 24);
+        List<LibraryDO> libs = categoryId == null
+                ? libraryMapper.selectList(null)
+                : libraryMapper.selectList(LibraryDO::getCategoryId, categoryId);
+        List<Long> kbIds = libs.stream().map(LibraryDO::getId).collect(Collectors.toList());
+        List<DocumentDO> docs = kbIds.isEmpty() ? Collections.emptyList()
+                : documentMapper.selectList(new LambdaQueryWrapperX<DocumentDO>().in(DocumentDO::getKbId, kbIds));
+        Map<YearMonth, Long> ingestedMap = new HashMap<>();
+        Map<YearMonth, Long> completedMap = new HashMap<>();
+        for (DocumentDO d : docs) {
+            if (d.getCreateTime() == null) {
+                continue;
+            }
+            YearMonth ym = YearMonth.from(d.getCreateTime());
+            ingestedMap.merge(ym, 1L, Long::sum);
+            // 知识抽取完成 = 已索引成功
+            if (Integer.valueOf(2).equals(d.getVectorStatus())) {
+                completedMap.merge(ym, 1L, Long::sum);
+            }
+        }
+        List<String> labels = new ArrayList<>();
+        List<Long> ingested = new ArrayList<>();
+        List<Long> completed = new ArrayList<>();
+        YearMonth now = YearMonth.now();
+        for (int i = n - 1; i >= 0; i--) {
+            YearMonth ym = now.minusMonths(i);
+            labels.add(ym.getMonthValue() + "月");
+            ingested.add(ingestedMap.getOrDefault(ym, 0L));
+            completed.add(completedMap.getOrDefault(ym, 0L));
+        }
+        Map<String, Object> result = new HashMap<>();
+        result.put("labels", labels);
+        result.put("ingested", ingested);
+        result.put("completed", completed);
+        // KPI 汇总：本月入库、本年新增、待知识抽取（未索引成功）
+        result.put("thisMonthIngested", ingestedMap.getOrDefault(now, 0L));
+        result.put("thisYearAdded", docs.stream()
+                .filter(d -> d.getCreateTime() != null && d.getCreateTime().getYear() == now.getYear())
+                .count());
+        result.put("pendingExtraction", docs.stream()
+                .filter(d -> !Integer.valueOf(2).equals(d.getVectorStatus()))
+                .count());
+        return FrontendResult.ok(result);
+    }
+
+    /**
      * 批量填充卡片统计字段：关注数 / 文件数 / 存储用量（MB）/ 更新时间。
      * 用一次 groupBy 聚合替代逐库 N+1 查询。
      */
@@ -623,6 +868,8 @@ public class FrontendKnowledgeController {
         List<Long> kbIds = libs.stream().map(LibraryDO::getId).collect(Collectors.toList());
         Map<Long, Long> followCountMap = followMapper.selectFollowCountMap(kbIds);
         Map<Long, Long> storageBytesMap = documentMapper.selectStorageBytesMap(kbIds);
+        // 文件数以实际文档数聚合，避免 kb_library.doc_count 未及时同步导致展示为 0
+        Map<Long, Long> docCountMap = documentMapper.selectDocCountMap(kbIds);
         // 文件夹数按 KB 聚合（kb_document_folder），与 document_count（文档数）为不同指标
         Map<Long, Long> folderCountMap = folderMapper.selectFolderCountMap(kbIds);
         for (int i = 0; i < libs.size(); i++) {
@@ -631,6 +878,7 @@ public class FrontendKnowledgeController {
             Long kbId = lib.getId();
             vo.setFollowersCount(followCountMap.getOrDefault(kbId, 0L));
             vo.setFolderCount(folderCountMap.getOrDefault(kbId, 0L));
+            vo.setDocumentCount(docCountMap.getOrDefault(kbId, 0L).intValue());
             long bytes = storageBytesMap.getOrDefault(kbId, 0L);
             // 保留两位小数，避免前端 MB 分支显示长浮点
             vo.setUsedStorageMb(Math.round(bytes / 1024.0 / 1024.0 * 100.0) / 100.0);
@@ -748,6 +996,9 @@ public class FrontendKnowledgeController {
             }
             if (extValues.get(EXT_ORGANIZATION) != null) {
                 vo.setOrganization(parseLongSafe(extValues.get(EXT_ORGANIZATION)));
+            }
+            if (extValues.get(EXT_ORGANIZATION_NAME) != null) {
+                vo.setOrganizationName(extValues.get(EXT_ORGANIZATION_NAME));
             }
         }
         // 是否已关注

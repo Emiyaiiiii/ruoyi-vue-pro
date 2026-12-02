@@ -207,7 +207,7 @@ public class AiChatSessionServiceImpl implements AiChatSessionService {
     @Override
     public SseEmitter sendMessageStream(Long agentId, String chatId, String sessionId, String message,
                                         List<Map<String, Object>> contentItems, List<Long> kbIds,
-                                        boolean approvalOff, String approvalLevel) {
+                                        boolean approvalOff, String approvalLevel, String thinkingLevel) {
         AiAgentDO agent = validateAgent(agentId);
         String qwenpawAgentId = agent.getQwenpawAgentId();
         String userId = currentUserId();
@@ -220,8 +220,22 @@ public class AiChatSessionServiceImpl implements AiChatSessionService {
         } else if (approvalOff) {
             level = "off";
         }
-        Map<String, Object> requestContext = level == null
-                ? null : java.util.Collections.singletonMap("approval_level", level);
+        // 思考深度：问答模式（快速/深度/Ultra）映射 off/medium/high，仅接受 QwenPaw 合法值。
+        String rawThinking = thinkingLevel == null ? null : thinkingLevel.trim().toLowerCase();
+        boolean validThinking = rawThinking != null
+                && ("off".equals(rawThinking) || "minimal".equals(rawThinking) || "low".equals(rawThinking)
+                || "medium".equals(rawThinking) || "high".equals(rawThinking) || "xhigh".equals(rawThinking)
+                || "max".equals(rawThinking) || "budget".equals(rawThinking));
+        final String thinking = validThinking ? rawThinking : null;
+        // request_context 透传 QwenPaw：approval_level 审批级别 + session_thinking 思考深度
+        Map<String, Object> requestContext = new java.util.HashMap<>();
+        if (level != null) {
+            requestContext.put("approval_level", level);
+        }
+        if (thinking != null) {
+            requestContext.put("session_thinking", java.util.Collections.singletonMap("level", thinking));
+        }
+        final Map<String, Object> requestCtx = requestContext.isEmpty() ? null : requestContext;
         // 知识库检索范围注入：用户勾选 kbIds 时，先按第一层可见性过滤（权限校验由 Java 端负责，
         // 剔除当前用户不可见的库，防止越权检索其它租户/不可见库内容），再把「库名(id)」拼进当轮消息前缀，
         // 供 LLM 填 search_knowledge_base 的 knowledge_base_ids 参数（QwenPaw 不改，提示词注入）。
@@ -254,13 +268,21 @@ public class AiChatSessionServiceImpl implements AiChatSessionService {
         CompletableFuture.runAsync(() -> {
             TenantContextHolder.setTenantId(tenantId);
             try {
+                // 已有会话：直接 PUT chats/{chatId}/thinking 立即生效（新会话首轮由 request_context.session_thinking 持久化）
+                if (thinking != null && StrUtil.isNotEmpty(chatId)) {
+                    try {
+                        qwenPawClient.updateChatThinking(qwenpawAgentId, chatId, thinking);
+                    } catch (Exception ex) {
+                        log.warn("[sendMessageStream] 更新会话思考深度失败，agentId={}, chatId={}", qwenpawAgentId, chatId, ex);
+                    }
+                }
                 if (contentItems != null && !contentItems.isEmpty()) {
                     qwenPawClient.chatStream(qwenpawAgentId, chatId, userId, effectiveSessionId, contentItems,
-                            requestContext,
+                            requestCtx,
                             chunk -> forwardChunk(emitter, chunk, agentId, chatId, "sendMessageStream"));
                 } else {
                     qwenPawClient.chatStream(qwenpawAgentId, chatId, userId, effectiveSessionId, sendText,
-                            requestContext,
+                            requestCtx,
                             chunk -> forwardChunk(emitter, chunk, agentId, chatId, "sendMessageStream"));
                 }
                 // 上游 QwenPaw 流已结束，必须 complete 关闭 SseEmitter。

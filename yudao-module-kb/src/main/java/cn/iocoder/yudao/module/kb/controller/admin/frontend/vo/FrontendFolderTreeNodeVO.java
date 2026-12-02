@@ -1,6 +1,7 @@
 package cn.iocoder.yudao.module.kb.controller.admin.frontend.vo;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.Data;
 
 import java.util.List;
@@ -21,4 +22,8 @@ public class FrontendFolderTreeNodeVO {
     private String name;
 
     private List<FrontendFolderTreeNodeVO> children;
+
+    /** 该文件夹（含子文件夹）下的文档数 */
+    @JsonProperty("doc_count")
+    private Long docCount;
 }

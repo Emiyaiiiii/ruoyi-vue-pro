@@ -94,6 +94,22 @@ public interface DocumentMapper extends BaseMapperX<DocumentDO> {
     }
 
     /**
+     * 按知识库批量统计文档数（以实际文档表为准，避免 kb_library.doc_count 滞后）
+     *
+     * @param kbIds 知识库ID集合
+     * @return kbId → 文档数
+     */
+    default Map<Long, Long> selectDocCountMap(Collection<Long> kbIds) {
+        if (kbIds == null || kbIds.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        return selectList(new LambdaQueryWrapperX<DocumentDO>()
+                .select(DocumentDO::getKbId)
+                .in(DocumentDO::getKbId, kbIds)).stream()
+                .collect(Collectors.groupingBy(DocumentDO::getKbId, Collectors.counting()));
+    }
+
+    /**
      * 按知识库批量统计文档数（智库总览 doc_count 用）
      *
      * @param kbIds 知识库ID集合

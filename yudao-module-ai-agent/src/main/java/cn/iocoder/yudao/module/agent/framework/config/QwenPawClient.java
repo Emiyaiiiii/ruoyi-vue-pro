@@ -1338,6 +1338,26 @@ public class QwenPawClient {
         return parseJsonObject(resp);
     }
 
+    /**
+     * 更新会话思考深度（前端问答模式：快速/深度/Ultra → off/medium/high）
+     *
+     * <p>对应 QwenPaw {@code PUT /api/agents/{agentId}/chats/{chatId}/thinking}，
+     * body 为 {@code {"level": "off|medium|high"}}；仅对已有会话生效，
+     * 新会话首轮由 send-stream 的 {@code request_context.session_thinking} 持久化。
+     *
+     * @param agentId QwenPaw 智能体 ID
+     * @param chatId  QwenPaw 会话 ID
+     * @param level   思考深度：off/minimal/low/medium/high/xhigh/max/budget
+     * @return 更新后的会话 spec
+     */
+    public Map<String, Object> updateChatThinking(String agentId, String chatId, String level) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("level", level);
+        String path = API_AGENTS + "/" + encode(agentId) + API_CHATS + "/" + encode(chatId) + "/thinking";
+        String resp = putJson(path, toJson(body));
+        return parseJsonObject(resp);
+    }
+
     // ==================== 对话 ====================
     // 对话请求必须携带三元组 (session_id, user_id, channel)，与 createChat 时一致，
     // QwenPaw 才能通过 get_or_create_chat 命中已有会话，避免重复创建。

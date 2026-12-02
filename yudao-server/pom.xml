@@ -46,6 +46,13 @@
             <version>${revision}</version>
         </dependency>
 
+        <!-- 智能审查模块（轻量代理 smart-review-poc） -->
+        <dependency>
+            <groupId>cn.iocoder.boot</groupId>
+            <artifactId>yudao-module-review</artifactId>
+            <version>${revision}</version>
+        </dependency>
+
         <!-- 会员中心。默认注释，保证编译速度 -->
 <!--        <dependency>-->
 <!--            <groupId>cn.iocoder.boot</groupId>-->

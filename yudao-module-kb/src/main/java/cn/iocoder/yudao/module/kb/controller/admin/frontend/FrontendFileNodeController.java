@@ -19,6 +19,7 @@ import cn.iocoder.yudao.module.kb.dal.mysql.library.LibraryMapper;
 import cn.iocoder.yudao.module.kb.service.document.DocumentService;
 import cn.iocoder.yudao.module.kb.service.folder.FolderService;
 import cn.iocoder.yudao.module.kb.service.library.LibraryService;
+import cn.iocoder.yudao.module.kb.service.operationlog.KbOperationLogService;
 import cn.iocoder.yudao.module.kb.service.vectortask.VectorTaskService;
 import cn.iocoder.yudao.module.kb.dal.dataobject.library.LibraryDO;
 import io.swagger.v3.oas.annotations.Operation;
@@ -83,6 +84,9 @@ public class FrontendFileNodeController {
 
     @Resource
     private LibraryService libraryService;
+
+    @Resource
+    private KbOperationLogService operationLogService;
 
     // ---------- 查询 ----------
 
@@ -196,7 +200,11 @@ public class FrontendFileNodeController {
             return denied;
         }
         List<FolderDO> tree = folderService.getFolderTree(kbId);
-        return FrontendResult.ok(buildFolderTreeNodes(tree));
+        // 各文件夹直接文档数（按 folder_id 分组），树节点按子树上卷汇总，供前端统计展示
+        Map<Long, Long> directDocCounts = documentMapper.selectList(DocumentDO::getKbId, kbId).stream()
+                .filter(d -> d.getFolderId() != null)
+                .collect(Collectors.groupingBy(DocumentDO::getFolderId, Collectors.counting()));
+        return FrontendResult.ok(buildFolderTreeNodes(tree, directDocCounts));
     }
 
     // ---------- 变更 ----------
@@ -216,7 +224,9 @@ public class FrontendFileNodeController {
         vo.setKbId(kbId);
         vo.setName(req.getName());
         vo.setParentId(req.getParentId());
-        return FrontendResult.ok(folderService.createFolder(vo));
+        Long folderId = folderService.createFolder(vo);
+        operationLogService.record(kbId, "create_folder", req.getName(), true, "新建文件夹");
+        return FrontendResult.ok(folderId);
     }
 
     /**
@@ -238,6 +248,7 @@ public class FrontendFileNodeController {
             vo.setKbId(folder.getKbId());
             vo.setName(req.getName());
             folderService.updateFolder(vo);
+            operationLogService.record(kbId, "rename_file", folder.getName() + " → " + req.getName(), true, "重命名文件夹");
             return FrontendResult.ok(true);
         }
         DocumentDO doc = documentMapper.selectById(id);
@@ -248,6 +259,7 @@ public class FrontendFileNodeController {
             vo.setFileName(req.getName());
             vo.setFileUrl(doc.getFileUrl());
             documentService.updateDocument(vo);
+            operationLogService.record(kbId, "rename_file", doc.getFileName() + " → " + req.getName(), true, "重命名文档");
             return FrontendResult.ok(true);
         }
         return FrontendResult.error("节点不存在");
@@ -265,10 +277,12 @@ public class FrontendFileNodeController {
             return denied;
         }
         // docCount 的扣减由 DocumentService 内部完成（避免重复扣减）
+        String nodeName = resolveNodeName(kbId, id);
         int removedDocs = deleteNode(kbId, id);
         if (removedDocs < 0) {
             return FrontendResult.error("节点不存在");
         }
+        operationLogService.record(kbId, "delete_file", nodeName, true, "删除文件/文件夹（含 " + removedDocs + " 个文档）");
         return FrontendResult.ok(true);
     }
 
@@ -286,10 +300,16 @@ public class FrontendFileNodeController {
         if (req.getNodeIds() == null || req.getNodeIds().isEmpty()) {
             return FrontendResult.ok(true);
         }
+        String nodeNames = req.getNodeIds().stream()
+                .map(nodeId -> resolveNodeName(kbId, nodeId))
+                .filter(name -> name != null && !name.isEmpty())
+                .collect(Collectors.joining("、"));
         for (Long id : req.getNodeIds()) {
             // docCount 的扣减由 DocumentService 内部完成（避免重复扣减）
             deleteNode(kbId, id);
         }
+        operationLogService.record(kbId, "delete_file", nodeNames, true,
+                "批量删除 " + req.getNodeIds().size() + " 个文件/文件夹");
         return FrontendResult.ok(true);
     }
 
@@ -324,6 +344,10 @@ public class FrontendFileNodeController {
             libraryMapper.updateDocCount(kbId, -movedDocs);
             libraryMapper.updateDocCount(targetKbId, movedDocs);
         }
+        LibraryDO targetLib = libraryMapper.selectById(targetKbId);
+        String targetName = targetLib != null ? targetLib.getName() : String.valueOf(targetKbId);
+        operationLogService.record(kbId, "move_file", req.getNodeIds().size() + " 个节点 → " + targetName, true,
+                "批量移动文件/文件夹（" + movedDocs + " 个文档）");
         return FrontendResult.ok(true);
     }
 
@@ -361,7 +385,9 @@ public class FrontendFileNodeController {
         if (denied != null) {
             return denied;
         }
-        return FrontendResult.ok(documentService.uploadAndCreate(file, kbId, parentId, relativePath, description, tags));
+        Long documentId = documentService.uploadAndCreate(file, kbId, parentId, relativePath, description, tags);
+        operationLogService.record(kbId, "upload", file.getOriginalFilename(), true, "上传文档并进入向量化队列");
+        return FrontendResult.ok(documentId);
     }
 
     /** 与后台知识库大屏一致：仅 canManage 可改文件；无权限返回错误结果，不抛给 yudao 通用包装。 */
@@ -386,6 +412,19 @@ public class FrontendFileNodeController {
     }
 
     // ---------- 内部逻辑 ----------
+
+    /** 解析节点显示名（文件夹名或文档名，用于操作日志） */
+    private String resolveNodeName(Long kbId, Long id) {
+        FolderDO folder = folderMapper.selectById(id);
+        if (folder != null && Objects.equals(folder.getKbId(), kbId)) {
+            return folder.getName();
+        }
+        DocumentDO doc = documentMapper.selectById(id);
+        if (doc != null && Objects.equals(doc.getKbId(), kbId)) {
+            return doc.getFileName();
+        }
+        return "";
+    }
 
     /**
      * 删除单个节点，返回删除的文档数量（用于 docCount 扣减），-1 表示节点不存在。
@@ -533,13 +572,20 @@ public class FrontendFileNodeController {
         return items;
     }
 
-    private List<FrontendFolderTreeNodeVO> buildFolderTreeNodes(List<FolderDO> folders) {
+    private List<FrontendFolderTreeNodeVO> buildFolderTreeNodes(List<FolderDO> folders, Map<Long, Long> directDocCounts) {
         return folders.stream().map(f -> {
             FrontendFolderTreeNodeVO n = new FrontendFolderTreeNodeVO();
             n.setId(f.getId());
             n.setName(f.getName());
-            n.setChildren(f.getChildren() == null || f.getChildren().isEmpty()
-                    ? Collections.emptyList() : buildFolderTreeNodes(f.getChildren()));
+            List<FrontendFolderTreeNodeVO> children = f.getChildren() == null || f.getChildren().isEmpty()
+                    ? Collections.emptyList() : buildFolderTreeNodes(f.getChildren(), directDocCounts);
+            n.setChildren(children);
+            // 子树文档数 = 本文件夹直接文档数 + 所有子文件夹子树文档数
+            long subtree = directDocCounts.getOrDefault(f.getId(), 0L);
+            for (FrontendFolderTreeNodeVO c : children) {
+                subtree += c.getDocCount() == null ? 0L : c.getDocCount();
+            }
+            n.setDocCount(subtree);
             return n;
         }).collect(Collectors.toList());
     }

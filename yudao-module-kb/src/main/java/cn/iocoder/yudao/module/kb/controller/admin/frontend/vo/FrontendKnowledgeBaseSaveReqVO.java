@@ -54,8 +54,8 @@ public class FrontendKnowledgeBaseSaveReqVO {
     @JsonProperty("category_type")
     private Long categoryType;
 
-    /** 所属部门 ID（院级库归属，可选） */
-    private Long organization;
+    /** 项目法人公司：可为部门 ID（数字字符串）或手动输入的公司名称 */
+    private String organization;
 
     /** 切片方法 ID（后端解析为 strategy code 写入 processConfig.chunking） */
     @JsonProperty("chunking_method_id")

@@ -250,8 +250,11 @@ public class ChatSessionController {
         // 问答框审批模式：strict 每次询问 / auto 智能 / off 免审批（优先于 approvalOff）
         String approvalLevel = body != null && body.get("approvalLevel") instanceof String
                 ? (String) body.get("approvalLevel") : null;
+        // 问答模式对应的思考深度：off/medium/high（快速/深度/Ultra），写入 QwenPaw session_thinking
+        String thinkingLevel = body != null && body.get("thinkingLevel") instanceof String
+                ? (String) body.get("thinkingLevel") : null;
         return chatSessionService.sendMessageStream(agentId, chatId, sessionId, message,
-                contentItems, kbIds, approvalOff, approvalLevel);
+                contentItems, kbIds, approvalOff, approvalLevel, thinkingLevel);
     }
 
     @GetMapping(value = "/reconnect-stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)

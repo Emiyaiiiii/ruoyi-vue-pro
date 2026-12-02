@@ -152,10 +152,11 @@ public interface AiChatSessionService {
      * @param kbIds         用户所选知识库 ID 列表（可为 null/空）
      * @param approvalOff   会话级免审批开关
      * @param approvalLevel 问答框选择的审批模式，非空且合法时优先于 approvalOff
+     * @param thinkingLevel 问答模式对应的思考深度（off/medium/high 等），写入 QwenPaw session_thinking
      */
     SseEmitter sendMessageStream(Long agentId, String chatId, String sessionId, String message,
                                  List<Map<String, Object>> contentItems, List<Long> kbIds,
-                                 boolean approvalOff, String approvalLevel);
+                                 boolean approvalOff, String approvalLevel, String thinkingLevel);
 
     /**
      * 重新挂载到 QwenPaw 正在运行的流（页面切回/标签切换时使用）

@@ -92,6 +92,10 @@ public class VisibilityRuleEngine {
         if (ctx.isSuperAdmin()) {
             return true;
         }
+        // 公开到广场的知识库：全租户用户可见（与列表 SQL 的 is_public = 1 条件保持一致）
+        if (lib.getIsPublic() != null && lib.getIsPublic() == 1) {
+            return true;
+        }
         LevelConfigDO cfg = levelConfigMapper.selectById(lib.getKbLevelId());
         if (cfg == null || cfg.getVisibilityRule() == null) {
             log.debug("[可见性] libId={} kbLevelId={} 配置不存在 → 不可见", lib.getId(), lib.getKbLevelId());
@@ -122,6 +126,10 @@ public class VisibilityRuleEngine {
 
         return allLibs.stream()
                 .filter(lib -> {
+                    // 公开到广场的知识库：全租户用户可见
+                    if (lib.getIsPublic() != null && lib.getIsPublic() == 1) {
+                        return true;
+                    }
                     LevelConfigDO cfg = configMap.get(lib.getKbLevelId());
                     if (cfg == null || cfg.getVisibilityRule() == null) {
                         return false;
@@ -180,6 +188,8 @@ public class VisibilityRuleEngine {
                 conditions.add(condition);
             }
         }
+        // 公开到广场的知识库：全租户用户可见，与 canSee/filterVisible 保持一致
+        conditions.add("is_public = 1");
 
         return conditions;
     }
