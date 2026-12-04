@@ -148,9 +148,15 @@ public class FrontendKnowledgeController {
             @RequestParam(value = "sortOrder", required = false) String sortOrder,
             @RequestParam(value = "ordering", required = false) String ordering,
             @RequestParam(value = "is_public", required = false) Boolean isPublic,
-            @RequestParam(value = "manage", required = false) Boolean manage) {
+            @RequestParam(value = "manage", required = false) Boolean manage,
+            @RequestParam(value = "scope", required = false) String scope) {
         PageParam pageParam = buildPageParam(page, pageSize);
         Long userId = SecurityFrameworkUtils.getLoginUserId();
+        // 知识搜索「知识范围」下拉：返回当前用户可见的全部库（公开 + 本人私有 + 部门可见），
+        // 不能走默认广场语义（缺省 is_public=1 会把本人私有库过滤掉）
+        if ("visible".equals(scope)) {
+            return toListResult(queryVisible(pageParam, search, sortField, sortOrder, ordering));
+        }
         return toListResult(queryByCategory(category, pageParam, search, userId, sortField, sortOrder, ordering, isPublic, manage));
     }
 
@@ -237,6 +243,7 @@ public class FrontendKnowledgeController {
         Set<Long> openableIds = libraryService.filterOpenProjectLibraries(Collections.singletonList(id));
         FrontendKnowledgeBaseVO vo = toVO(lib, extValues, ownerName, canManage, openableIds);
         enrichStats(Collections.singletonList(lib), Collections.singletonList(vo));
+        enrichCreatorAndOrg(Collections.singletonList(lib), Collections.singletonList(vo));
         enrichChunkConfig(lib, vo);
         return FrontendResult.ok(vo);
     }
@@ -414,6 +421,18 @@ public class FrontendKnowledgeController {
             return libraryService.getLibraryPage(reqVO);
         }
         return libraryMapper.selectPage(reqVO);
+    }
+
+    /** 当前用户可见的全部知识库（公开 + 本人私有 + 部门/共享可见），供知识搜索范围选择 */
+    private PageResult<LibraryDO> queryVisible(PageParam pageParam, String search,
+                                               String sortField, String sortOrder, String ordering) {
+        LibraryPageReqVO reqVO = new LibraryPageReqVO();
+        reqVO.setPageNo(pageParam.getPageNo());
+        reqVO.setPageSize(pageParam.getPageSize());
+        reqVO.setStatus(0);
+        reqVO.setName(search);
+        applySort(reqVO, sortField, sortOrder, ordering);
+        return libraryService.getLibraryPage(reqVO);
     }
 
     private PageResult<LibraryDO> queryMyAll(PageParam pageParam, String search, Long userId,
@@ -690,7 +709,67 @@ public class FrontendKnowledgeController {
                         Boolean.TRUE.equals(canManageMap.get(lib.getId())), openableIds))
                 .collect(Collectors.toList());
         enrichStats(libs, list);
+        enrichCreatorAndOrg(libs, list);
         return FrontendResult.okList(list, page.getTotal());
+    }
+
+    /**
+     * 批量填充创建人昵称与项目法人公司名称：
+     * <ul>
+     *   <li>creator 字段由用户 ID 转为昵称（上传人展示用）；</li>
+     *   <li>organization 为部门 ID 时反查部门名称，填充 organization_name。</li>
+     * </ul>
+     */
+    private void enrichCreatorAndOrg(List<LibraryDO> libs, List<FrontendKnowledgeBaseVO> vos) {
+        if (libs == null || libs.isEmpty()) {
+            return;
+        }
+        Set<Long> creatorIds = new HashSet<>();
+        for (LibraryDO lib : libs) {
+            Long creatorId = parseLongSafe(lib.getCreator());
+            if (creatorId != null) {
+                creatorIds.add(creatorId);
+            }
+        }
+        Map<Long, AdminUserRespDTO> userMap = Collections.emptyMap();
+        if (!creatorIds.isEmpty()) {
+            try {
+                userMap = adminUserApi.getUserMap(creatorIds);
+            } catch (Exception ignored) {
+                // 解析失败时保留原值
+            }
+        }
+
+        Set<Long> deptIds = new HashSet<>();
+        for (FrontendKnowledgeBaseVO vo : vos) {
+            if (vo.getOrganizationName() == null && vo.getOrganization() != null) {
+                deptIds.add(vo.getOrganization());
+            }
+        }
+        Map<Long, DeptRespDTO> deptMap = Collections.emptyMap();
+        if (!deptIds.isEmpty()) {
+            try {
+                deptMap = deptApi.getDeptMap(deptIds);
+            } catch (Exception ignored) {
+                // 解析失败时保持为空
+            }
+        }
+
+        for (int i = 0; i < libs.size(); i++) {
+            LibraryDO lib = libs.get(i);
+            FrontendKnowledgeBaseVO vo = vos.get(i);
+            Long creatorId = parseLongSafe(lib.getCreator());
+            AdminUserRespDTO user = creatorId != null ? userMap.get(creatorId) : null;
+            if (user != null && user.getNickname() != null) {
+                vo.setCreator(user.getNickname());
+            }
+            if (vo.getOrganizationName() == null && vo.getOrganization() != null) {
+                DeptRespDTO dept = deptMap.get(vo.getOrganization());
+                if (dept != null) {
+                    vo.setOrganizationName(dept.getName());
+                }
+            }
+        }
     }
 
     /**

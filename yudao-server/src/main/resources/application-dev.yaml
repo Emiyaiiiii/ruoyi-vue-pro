@@ -327,6 +327,11 @@ yudao:
       # 超时配置
       connect-timeout: 3000
       read-timeout: 30000
+    agent:
+      default:
+        # 用户首次进入时自动创建的默认智能体所用模型（为空则不在 QwenPaw 侧激活模型，对话会报 No active model configured）
+        model-provider: deepseek
+        model-name: deepseek-v4-flash
     # 知识库检索 MCP（智能体挂载检索工具时注册到 QwenPaw）
     kb-retrieval:
       # python-vector 服务地址（本机 IDE dev：localhost 直连；生产容器内由 application-local.yaml 用 compose 服务名 vector）

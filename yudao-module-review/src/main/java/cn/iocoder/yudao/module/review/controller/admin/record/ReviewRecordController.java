@@ -114,6 +114,17 @@ public class ReviewRecordController {
                 .body(content);
     }
 
+    @GetMapping("/file")
+    @Operation(summary = "预览审查原始文件")
+    public ResponseEntity<byte[]> getOriginalFile(@RequestParam("id") Long id) {
+        ResponseEntity<byte[]> sidecar = reviewRecordService.getOriginalFile(id);
+        MediaType contentType = sidecar.getHeaders().getContentType();
+        return ResponseEntity.ok()
+                .contentType(contentType != null ? contentType : MediaType.APPLICATION_OCTET_STREAM)
+                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.inline().build().toString())
+                .body(sidecar.getBody());
+    }
+
     private Map<String, Object> toListItem(ReviewRecordDO record) {
         Map<String, Object> item = new LinkedHashMap<>();
         item.put("id", record.getId());

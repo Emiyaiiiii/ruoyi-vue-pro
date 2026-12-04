@@ -1,5 +1,6 @@
 package cn.iocoder.yudao.module.kb.controller.admin.frontend;
 
+import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
 import cn.iocoder.yudao.module.kb.controller.admin.frontend.vo.FrontendKbSearchReqVO;
 import cn.iocoder.yudao.module.kb.controller.admin.frontend.vo.FrontendResult;
@@ -7,6 +8,8 @@ import cn.iocoder.yudao.module.kb.dal.dataobject.library.LibraryDO;
 import cn.iocoder.yudao.module.kb.dal.mysql.library.LibraryMapper;
 import cn.iocoder.yudao.module.kb.framework.config.VectorTaskConfig;
 import cn.iocoder.yudao.module.kb.service.library.LibraryService;
+import cn.iocoder.yudao.module.kb.service.library.rule.VisibilityContext;
+import cn.iocoder.yudao.module.kb.service.library.rule.VisibilityRuleEngine;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.annotation.PostConstruct;
@@ -59,6 +62,9 @@ public class FrontendKnowledgeSearchController {
     private LibraryMapper libraryMapper;
 
     @Resource
+    private VisibilityRuleEngine visibilityRuleEngine;
+
+    @Resource
     private LibraryService libraryService;
 
     private RestTemplate restTemplate;
@@ -95,7 +101,10 @@ public class FrontendKnowledgeSearchController {
     @Operation(summary = "前端多库知识检索")
     public FrontendResult<Map<String, Object>> searchMulti(@RequestBody(required = false) FrontendKbSearchReqVO req) {
         List<Long> kbIds = req != null ? req.getKbIds() : null;
-        if (kbIds != null) {
+        if (kbIds == null || kbIds.isEmpty()) {
+            // 「全部知识库」：解析当前用户可见的全部知识库；python-vector 在缺少 ids 时会直接返回空
+            kbIds = resolveVisibleKbIds();
+        } else {
             for (Long kbId : kbIds) {
                 String denied = checkCanView(kbId);
                 if (denied != null) {
@@ -104,6 +113,18 @@ public class FrontendKnowledgeSearchController {
             }
         }
         return doSearch(req, kbIds);
+    }
+
+    /** 当前用户可见的知识库 ID 列表（公开 / 自建 / 关注 / 部门共享 / 项目成员） */
+    private List<Long> resolveVisibleKbIds() {
+        Long userId = SecurityFrameworkUtils.getLoginUserId();
+        VisibilityContext ctx = visibilityRuleEngine.buildContext(userId);
+        List<LibraryDO> visible = visibilityRuleEngine.filterVisible(ctx, libraryMapper.selectList());
+        List<Long> ids = new ArrayList<>();
+        for (LibraryDO lib : visible) {
+            ids.add(lib.getId());
+        }
+        return ids;
     }
 
     // ---------- 内部逻辑 ----------

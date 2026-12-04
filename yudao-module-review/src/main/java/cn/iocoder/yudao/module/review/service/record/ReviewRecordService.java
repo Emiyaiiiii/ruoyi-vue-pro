@@ -3,6 +3,7 @@ package cn.iocoder.yudao.module.review.service.record;
 import cn.iocoder.yudao.framework.common.pojo.PageResult;
 import cn.iocoder.yudao.framework.common.util.json.JsonUtils;
 import cn.iocoder.yudao.framework.mybatis.core.query.LambdaQueryWrapperX;
+import cn.iocoder.yudao.framework.security.core.util.SecurityFrameworkUtils;
 import cn.iocoder.yudao.framework.tenant.core.context.TenantContextHolder;
 import cn.iocoder.yudao.module.review.controller.admin.record.vo.ReviewRecordPageReqVO;
 import cn.iocoder.yudao.module.review.dal.dataobject.record.ReviewRecordDO;
@@ -11,6 +12,7 @@ import cn.iocoder.yudao.module.review.framework.client.ReviewSidecarClient;
 import cn.iocoder.yudao.module.review.framework.config.ReviewSidecarProperties;
 import jakarta.annotation.Resource;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.http.ResponseEntity;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -18,6 +20,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 
 /**
  * 智能审查记录服务
@@ -112,10 +115,7 @@ public class ReviewRecordService {
      * 查询记录详情：非终态时向侧车刷新一次进度与结果
      */
     public Map<String, Object> getRecord(Long id) {
-        ReviewRecordDO record = reviewRecordMapper.selectById(id);
-        if (record == null) {
-            throw new IllegalArgumentException("审查记录不存在");
-        }
+        ReviewRecordDO record = getOwnedRecord(id);
         if (record.getTaskId() != null && !isTerminal(record.getStatus())) {
             refreshFromSidecar(record);
         }
@@ -141,9 +141,12 @@ public class ReviewRecordService {
      * 分页查询
      */
     public PageResult<ReviewRecordDO> getRecordPage(ReviewRecordPageReqVO reqVO) {
+        Long userId = SecurityFrameworkUtils.getLoginUserId();
         // 上传后无需打开详情：查询列表前先刷新本类型未结束的任务
-        syncPendingRecords(reqVO.getType(), 10);
+        syncPendingRecords(reqVO.getType(), userId, 10);
         LambdaQueryWrapperX<ReviewRecordDO> wrapper = new LambdaQueryWrapperX<ReviewRecordDO>()
+                // 仅展示当前登录用户创建的记录，避免同租户用户互相看到审查内容
+                .eq(ReviewRecordDO::getCreator, String.valueOf(userId))
                 .eqIfPresent(ReviewRecordDO::getType, reqVO.getType())
                 .eqIfPresent(ReviewRecordDO::getStatus, reqVO.getStatus())
                 .likeIfPresent(ReviewRecordDO::getProject, reqVO.getProject());
@@ -158,10 +161,13 @@ public class ReviewRecordService {
      * 统计前先刷新未结束任务，保证用户上传后即使不打开详情，KPI 与图表也会自动推进。
      */
     public Map<String, Object> getStats(String type) {
-        syncPendingRecords(type, 10);
+        Long userId = SecurityFrameworkUtils.getLoginUserId();
+        syncPendingRecords(type, userId, 10);
 
         List<ReviewRecordDO> records = reviewRecordMapper.selectList(
-                new LambdaQueryWrapperX<ReviewRecordDO>().eqIfPresent(ReviewRecordDO::getType, type));
+                new LambdaQueryWrapperX<ReviewRecordDO>()
+                        .eq(ReviewRecordDO::getCreator, String.valueOf(userId))
+                        .eqIfPresent(ReviewRecordDO::getType, type));
 
         int year = java.time.LocalDate.now().getYear();
         Map<String, Object> stats = new LinkedHashMap<>();
@@ -258,6 +264,7 @@ public class ReviewRecordService {
      * 删除记录
      */
     public void deleteRecord(Long id) {
+        getOwnedRecord(id);
         reviewRecordMapper.deleteById(id);
     }
 
@@ -265,10 +272,7 @@ public class ReviewRecordService {
      * 导出报告（仅 DONE 可用）
      */
     public byte[] getReport(Long id, String format) {
-        ReviewRecordDO record = reviewRecordMapper.selectById(id);
-        if (record == null) {
-            throw new IllegalArgumentException("审查记录不存在");
-        }
+        ReviewRecordDO record = getOwnedRecord(id);
         if (record.getTaskId() == null) {
             throw new IllegalStateException("审查任务尚未创建");
         }
@@ -279,6 +283,17 @@ public class ReviewRecordService {
                 format == null || format.isEmpty() ? "docx" : format);
     }
 
+    /**
+     * 获取审查原始文件（侧车 input 目录中的源文件）
+     */
+    public ResponseEntity<byte[]> getOriginalFile(Long id) {
+        ReviewRecordDO record = getOwnedRecord(id);
+        if (record.getTaskId() == null) {
+            throw new IllegalStateException("审查任务尚未创建");
+        }
+        return reviewSidecarClient.getFile(record.getTaskId());
+    }
+
     // ---------- 内部逻辑 ----------
 
     /**
@@ -287,9 +302,10 @@ public class ReviewRecordService {
      * <p>侧车任务在后台线程执行，Java 只在用户访问时按需拉取结果；
      * 列表 / 统计接口调用前统一同步一次，避免记录状态长期停留在「待审核」。
      */
-    private void syncPendingRecords(String type, int limit) {
+    private void syncPendingRecords(String type, Long userId, int limit) {
         List<ReviewRecordDO> pending = reviewRecordMapper.selectList(
                 new LambdaQueryWrapperX<ReviewRecordDO>()
+                        .eq(ReviewRecordDO::getCreator, String.valueOf(userId))
                         .eqIfPresent(ReviewRecordDO::getType, type)
                         .in(ReviewRecordDO::getStatus, List.of(STATUS_QUEUED, STATUS_RUNNING))
                         .isNotNull(ReviewRecordDO::getTaskId)
@@ -298,6 +314,20 @@ public class ReviewRecordService {
         for (ReviewRecordDO record : pending) {
             refreshFromSidecar(record);
         }
+    }
+
+    /**
+     * 查询并校验记录归属：仅创建人本人可访问，避免同租户用户越权查看/删除/下载
+     */
+    private ReviewRecordDO getOwnedRecord(Long id) {
+        ReviewRecordDO record = reviewRecordMapper.selectById(id);
+        if (record == null) {
+            throw new IllegalArgumentException("审查记录不存在");
+        }
+        if (!Objects.equals(record.getCreator(), String.valueOf(SecurityFrameworkUtils.getLoginUserId()))) {
+            throw new IllegalArgumentException("无权访问该审查记录");
+        }
+        return record;
     }
 
     private void refreshFromSidecar(ReviewRecordDO record) {

@@ -5,12 +5,18 @@ import java.util.*;
 import java.time.LocalDateTime;
 import com.baomidou.mybatisplus.annotation.*;
 import cn.iocoder.yudao.framework.mybatis.core.dataobject.BaseDO;
+import cn.iocoder.yudao.framework.tenant.core.aop.TenantIgnore;
 
 /**
  * 知识库层级配置 DO
  *
+ * <p>层级配置是跨租户共用的基础数据（level_code 全局唯一，各租户分类统一引用同一份配置），
+ * 因此标记 {@link TenantIgnore} 不参与多租户过滤，否则新租户查不到配置会导致
+ * 可见性规则为空、私有知识库无法在分类列表展示。
+ *
  * @author 吴皓
  */
+@TenantIgnore
 @TableName("kb_level_config")
 @KeySequence("kb_level_config_seq") // 用于 Oracle、PostgreSQL、Kingbase、DB2、H2 数据库的主键自增。如果是 MySQL 等数据库，可不写。
 @Data

@@ -107,6 +107,14 @@ public class ReviewSidecarClient {
         return resp.getBody();
     }
 
+    /**
+     * 获取原始上传文件（用于前端展示源文件而非解析结果）
+     */
+    public ResponseEntity<byte[]> getFile(String taskId) {
+        String url = properties.getBaseUrl() + "/api/tasks/" + taskId + "/file";
+        return uploadRestTemplate.exchange(url, HttpMethod.GET, null, byte[].class);
+    }
+
     private static String nullToEmpty(String value) {
         return value == null ? "" : value;
     }
