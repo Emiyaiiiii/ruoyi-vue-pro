@@ -92,6 +92,7 @@ public class ReviewRecordController {
     @Operation(summary = "导出审查报告")
     public ResponseEntity<byte[]> getReport(@RequestParam("id") Long id,
                                             @RequestParam(value = "format", defaultValue = "docx") String format) {
+        Map<String, Object> record = reviewRecordService.getRecord(id);
         byte[] content = reviewRecordService.getReport(id, format);
         MediaType mediaType;
         String extension;
@@ -106,12 +107,33 @@ public class ReviewRecordController {
                     "application/vnd.openxmlformats-officedocument.wordprocessingml.document");
             extension = "docx";
         }
-        String filename = "智能审查报告-" + id + "." + extension;
+        String filename = buildReportFilename(record, extension);
         return ResponseEntity.ok()
                 .contentType(mediaType)
                 .header(HttpHeaders.CONTENT_DISPOSITION,
                         ContentDisposition.attachment().filename(filename, StandardCharsets.UTF_8).build().toString())
                 .body(content);
+    }
+
+    /**
+     * 报告统一命名：项目名称_审查类型报告.扩展名
+     */
+    private static String buildReportFilename(Map<String, Object> record, String extension) {
+        String project = record.get("project") == null ? "" : String.valueOf(record.get("project"));
+        String type = record.get("type") == null ? "" : String.valueOf(record.get("type"));
+        String label = switch (type) {
+            case "bid" -> "招标文件智能审查报告";
+            case "price" -> "最高投标限价智能审查报告";
+            case "contract" -> "合同智能审查报告";
+            default -> "智能审查报告";
+        };
+        String safeProject = project.replaceAll("[\\\\/:*?\"<>|]", "_")
+                .replaceAll("\\s+", " ")
+                .trim();
+        if (safeProject.isEmpty()) {
+            safeProject = "项目";
+        }
+        return safeProject + "_" + label + "." + extension;
     }
 
     @GetMapping("/file")
